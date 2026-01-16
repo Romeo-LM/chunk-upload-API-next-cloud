@@ -5,7 +5,8 @@ include __DIR__ . "/constant.php";
 /**
  * Crée un dossier sur Nextcloud (MKCOL)
  */
-function nextcloud_mkcol(string $path): bool {
+function nextcloud_mkcol(string $path): bool
+{
     $url = NEXTCLOUD_URL . "/remote.php/dav/files/" . NEXTCLOUD_USER . "/" . ltrim($path, "/");
     $ch = curl_init($url);
     curl_setopt_array($ch, [
@@ -24,11 +25,16 @@ function nextcloud_mkcol(string $path): bool {
  * Upload chunké
  * Assemble le fichier final côté serveur via MOVE
  */
-function nextcloud_upload_chunked_optimized(string $file, string $remotePath, int $chunkSize = 10485760): array {
+function nextcloud_upload_chunked_optimized(string $file, string $remotePath, int $chunkSize = 10485760): array
+{
 
-    if (!file_exists($file)) {
-        return ['success' => false, 'step' => 'init', 'message' => 'Fichier local introuvable'];
-    }
+    @ini_set('output_buffering', 'off');
+    @ini_set('zlib.output_compression', false);
+    while (ob_get_level()) ob_end_flush();
+    ob_implicit_flush(true);
+
+    $fileSize = filesize($file);
+    $totalChunks = (int) ceil($fileSize / $chunkSize);
 
     $chunkIndex = 0;
     $uploadId = uniqid('wp_', true);
@@ -64,12 +70,8 @@ function nextcloud_upload_chunked_optimized(string $file, string $remotePath, in
 
     // ---------- UPLOAD CHUNKS ----------
     while (!feof($handle)) {
-        $chunk = fread($handle, $chunkSize);
-        if ($chunk === false) {
-            fclose($handle);
-            return ['success' => false, 'step' => 'chunk_upload', 'message' => "Erreur lecture chunk $chunkIndex"];
-        }
 
+        $chunk = fread($handle, $chunkSize);
         $chunkUrl = $uploadFolderUrl . "/" . $chunkIndex;
 
         $ch = curl_init($chunkUrl);
@@ -78,18 +80,24 @@ function nextcloud_upload_chunked_optimized(string $file, string $remotePath, in
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_POSTFIELDS => $chunk,
             CURLOPT_USERPWD => NEXTCLOUD_USER . ":" . NEXTCLOUD_APP_PASSWORD,
-            CURLOPT_HTTPHEADER => ["Content-Type: application/octet-stream"],
         ]);
 
         curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlErr = curl_error($ch);
         curl_close($ch);
 
         if ($httpCode < 200 || $httpCode >= 300) {
             fclose($handle);
-            return ['success' => false, 'step' => 'chunk_upload', 'http' => $httpCode, 'message' => "Échec upload chunk $chunkIndex ($curlErr)"];
+            return ['success' => false, 'step' => 'chunk_upload'];
         }
+
+        // ---------- PROGRESSION ----------
+        $percent = (int) round((($chunkIndex + 1) / $totalChunks) * 100);
+
+        echo "<script>
+                updateProgress($percent, 'Chunk " . ($chunkIndex + 1) . " / $totalChunks envoyé');
+              </script>";
+        flush();
 
         $chunkIndex++;
     }
@@ -97,6 +105,10 @@ function nextcloud_upload_chunked_optimized(string $file, string $remotePath, in
     fclose($handle);
 
     // ---------- ASSEMBLAGE CÔTÉ SERVEUR ----------
+
+    echo "<script>updateProgress(100, 'Assemblage du fichier final…');</script>";
+    flush();
+
     $destination = NEXTCLOUD_URL . "/remote.php/dav/files/" . NEXTCLOUD_USER . "/" . ltrim($remotePath, "/");
     $source = $uploadFolderUrl . "/.file";
 
@@ -131,11 +143,20 @@ function nextcloud_upload_chunked_optimized(string $file, string $remotePath, in
 $fileToUpload = __DIR__ . '/test_chunk.bin';
 
 // Upload du fichier
-$result = nextcloud_upload_chunked_optimized( $fileToUpload, 'uploads/test_chunk.bin'
+$result = nextcloud_upload_chunked_optimized(
+    $fileToUpload,
+    'uploads/test_chunk.bin'
 );
 
 if ($result['success']) {
     echo "OK " . $result['message'] . " (HTTP code : " . $result['http'] . ")";
 } else {
     echo "ERROR [" . $result['step'] . "] " . $result['message'];
+}
+
+
+if ($result['success']) {
+    echo "<script>updateProgress(100, 'Upload terminé avec succès ✅');</script>";
+} else {
+    echo "<script>updateProgress(0, 'Erreur : {$result['message']} ❌');</script>";
 }
